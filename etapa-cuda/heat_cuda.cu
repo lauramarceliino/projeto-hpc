@@ -23,7 +23,6 @@ typedef struct {
     int iteracoes, verificacoes;
 } HeatTiming;
 
-// Kernel Jacobi 2D: atualiza apenas os pontos internos
 __global__ void heat_kernel_2d(const double *u_in, double *u_out, int n)
 {
     int j = blockDim.x * blockIdx.x + threadIdx.x;
@@ -54,25 +53,23 @@ static HeatTiming heat_evolui_cuda(double *h_a, double *h_b, int n,
 
     double wall_start = heat_wtime();
 
-    // Copia condicoes iniciais e bordas para a GPU
     double t0 = heat_wtime();
     CUDA_CHECK(cudaMemcpy(d_a, h_a, bytes_grid, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_b, h_b, bytes_grid, cudaMemcpyHostToDevice));
     t.entrada_s = heat_wtime() - t0;
 
-    // Grid 2D de threads
     dim3 block(block_dim, block_dim);
     dim3 grid((n + block.x - 1) / block.x, (n + block.y - 1) / block.y);
 
     CUDA_CHECK(cudaEventRecord(ev_start, 0));
 
-    // Evolucao temporal com ping-pong entre d_a e d_b
     for (int it = 0; it < max_iter; it++) {
         if ((it & 1) == 0) {
             heat_kernel_2d<<<grid, block>>>(d_a, d_b, n);
         } else {
             heat_kernel_2d<<<grid, block>>>(d_b, d_a, n);
         }
+        CUDA_CHECK(cudaGetLastError());
         t.iteracoes = it + 1;
 
         if (tol > 0.0 && t.iteracoes % 100 == 0) {
@@ -95,7 +92,6 @@ static HeatTiming heat_evolui_cuda(double *h_a, double *h_b, int n,
     CUDA_CHECK(cudaEventElapsedTime(&kernel_ms, ev_start, ev_stop));
     t.kernel_s = (double)kernel_ms / 1000.0;
 
-    // Copia resultado final de volta para o host
     t0 = heat_wtime();
     double *d_res = (t.iteracoes & 1) ? d_b : d_a;
     double *h_res = (t.iteracoes & 1) ? h_b : h_a;

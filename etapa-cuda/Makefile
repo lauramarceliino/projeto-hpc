@@ -4,7 +4,7 @@ ARCH ?= sm_70
 SEQDIR = ../etapa-sequencial
 BUILD = build
 
-CUDAFLAGS = -O3 -arch=$(ARCH)
+CUDAFLAGS = -O3 --fmad=false -arch=$(ARCH)
 CFLAGS = -std=c11 -O2 -Wall -Wextra
 
 .PHONY: all clean test
