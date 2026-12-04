@@ -83,8 +83,17 @@ projeto-hpc/
 │       ├── tabelas.md
 │       └── graficos/
 │
-├── etapa-cuda/                # Planejada
-│   └── CUDA
+├── etapa-cuda/                # CUDA em GPU
+│   ├── heat_cuda.cu
+│   ├── Makefile
+│   ├── run_cuda.slurm
+│   ├── analise.py
+│   ├── graficos.py
+│   ├── README.md
+│   └── resultados/
+│       ├── job_2313284/       # NPAD: V100, 5 tamanhos × 5 repetições
+│       ├── tabelas.md
+│       └── graficos/
 │
 ├── README.md
 └── .gitignore
@@ -132,9 +141,13 @@ Características:
 
 ### 6.4. Versão GPU — CUDA
 
-Implementação planejada utilizando CUDA para execução dos cálculos diretamente na GPU, explorando paralelismo em larga escala.
+**Status:** Concluída (job `2313284` no NPAD).
 
-**Status:** Planejada.
+Versão paralela escrita diretamente em CUDA para rodar na Tesla V100:
+- Cada thread calcula um ponto interno da placa, usando blocos 2D de `16×16`.
+- As duas matrizes ficam alocadas na memória da GPU do início ao fim, alternando leitura e escrita a cada passo.
+- Compilada com `nvcc` 12.6 (`--fmad=false`) para manter o mesmo resultado do sequencial.
+- Separa os tempos de cópia de entrada (H2D), kernel (`cudaEvent_t`) e cópia de saída (D2H).
 
 ## 7. Ambiente de execução
 
@@ -203,6 +216,18 @@ python3 graficos.py                        # requer matplotlib
 ```
 
 No NPAD, o `srun` precisa de `--mpi=pmix` (já incluído no script).
+
+### Versão GPU — CUDA
+
+```bash
+cd ~/projeto-hpc/etapa-cuda
+module load compilers/nvidia/nvhpc/24.11
+make
+srun --partition=gpu-8-v100 --gres=gpu:1 --cpus-per-task=4 --mem=8G --time=00:05:00 make test
+sbatch run_cuda.slurm
+python3 analise.py
+python3 graficos.py                        # requer matplotlib
+```
 
 ## 9. Experimentos e avaliação de desempenho
 
@@ -311,12 +336,47 @@ Uma GPU fixa não permite caracterizar escalabilidade fraca clássica nem defini
 
 Os dados brutos, metadados, fontes e logs estão em `etapa-openmp-target/resultados/job_2292359/`; tabelas reproduzíveis em `etapa-openmp-target/resultados/tabelas.md`.
 
-## 13. Próximas etapas
+## 13. Resultados — CUDA e comparação com OpenMP Target
 
-1. Implementar e validar a versão CUDA.
-2. Executar os experimentos da versão CUDA com os mesmos tamanhos e iterações, registrando hardware e transferências.
-3. Consolidar a análise comparativa das versões sequencial, MPI + OpenMP, OpenMP Target e CUDA.
-4. Elaborar o relatório final de desempenho e escalabilidade.
+Configuração dos testes (job `2313284`):
+- **Hardware:** partição `gpu-8-v100` (nó `gpunode0`), GPU Tesla V100-SXM2-16GB.
+- **Compilador e grade:** `nvcc` 12.6 (módulo `nvhpc/24.11`), blocos `16×16`.
+- **Execução:** 100 iterações e 5 repetições por tamanho (usando a mediana), alternando com o sequencial e validando a assinatura em todas as rodadas.
+
+### Desempenho do CUDA (mediana de 5 repetições)
+
+| N | Sequencial (s) | CUDA total (s) | Speedup | Kernel (s) | Cópias H2D + D2H (s) | % Cópias |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4096 | 3,008676 | 0,083564 | 36,00× | 0,033405 | 0,050072 | 59,9% |
+| 5793 | 5,739480 | 0,173338 | 33,11× | 0,073843 | 0,099567 | 57,4% |
+| 8192 | 13,412353 | 0,328360 | 40,85× | 0,132676 | 0,195512 | 59,5% |
+| 11585 | 27,332759 | 0,649399 | 42,09× | 0,299852 | 0,342235 | 52,7% |
+| 16384 | 58,290006 | 1,225632 | 47,56× | 0,534805 | 0,690532 | 56,3% |
+
+### OpenMP Target vs. CUDA na mesma GPU (Tesla V100)
+
+| N | Target total (s) | CUDA total (s) | Diferença total | Target kernel (s) | CUDA kernel (s) | Diferença kernel | Speedup Target | Speedup CUDA |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4096 | 0,088550 | 0,083564 | +6,0% | 0,037265 | 0,033405 | +11,6% | 32,57× | 36,00× |
+| 5793 | 0,172696 | 0,173338 | -0,4% | 0,071813 | 0,073843 | -2,7% | 33,45× | 33,11× |
+| 8192 | 0,346749 | 0,328360 | +5,6% | 0,145609 | 0,132676 | +9,7% | 35,39× | 40,85× |
+| 11585 | 0,686744 | 0,649399 | +5,8% | 0,283548 | 0,299852 | -5,4% | 40,83× | 42,09× |
+| 16384 | 1,384493 | 1,225632 | +13,0% | 0,580163 | 0,534805 | +8,5% | 41,29× | 47,56× |
+
+Principais observações:
+- **Tempo total:** CUDA ficou na frente em 4 dos 5 tamanhos, abrindo **13%** de vantagem em `N=16384` (**47,56×** contra **41,29×** do OpenMP Target), ajudado principalmente por uma cópia de saída (D2H) mais enxuta.
+- **Comportamento do kernel:** Nos tamanhos potência de 2 (`4096`, `8192`, `16384`), o kernel CUDA rendeu **8,5% a 11,6%** a mais por alinhar melhor o acesso à memória com os *warps* de 32 threads. Já nos tamanhos ímpares (`5793` e `11585`), o OpenMP Target ficou um pouco melhor (2,7% a 5,4%), pois o `collapse(2)` lineariza a iteração enquanto o bloco 2D `16×16` perde alinhamento nas linhas ímpares.
+- **Peso das cópias CPU ↔ GPU:** Para 100 iterações, transferir os dados entre RAM e VRAM consome **53% a 60%** do tempo total em CUDA (bem próximo dos ~58% do OpenMP Target), sendo o que mais segura o speedup final.
+
+![Tempo total — CPU, OpenMP Target e CUDA](etapa-cuda/resultados/graficos/1_tempo_total_gpu.png)
+
+![Speedup — OpenMP Target vs. CUDA](etapa-cuda/resultados/graficos/2_speedup_target_vs_cuda.png)
+
+![Kernel puro — OpenMP Target vs. CUDA](etapa-cuda/resultados/graficos/3_kernel_target_vs_cuda.png)
+
+![Entrada, kernel e saída em CUDA](etapa-cuda/resultados/graficos/4_transferencias_cuda.png)
+
+Arquivos brutos em `etapa-cuda/resultados/job_2313284/` e tabelas em `etapa-cuda/resultados/tabelas.md`.
 
 ## 14. Equipe
 

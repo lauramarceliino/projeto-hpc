@@ -19,3 +19,8 @@ __pycache__/
 etapa-openmp-target/build/
 etapa-openmp-target/*.out
 etapa-openmp-target/*.err
+
+# CUDA
+etapa-cuda/build/
+etapa-cuda/*.out
+etapa-cuda/*.err
